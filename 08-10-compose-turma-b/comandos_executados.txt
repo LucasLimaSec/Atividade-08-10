@@ -1,0 +1,456 @@
+Atividade Docker Compose - Turma B - Biblioteca do campus (08/10/2026)
+Diretorio de trabalho: turma-b/
+compose.yaml restaurado do arquivo original 08-10-compose-turma-b.zip antes da primeira execucao.
+
+=== ETAPA 1: PRIMEIRA EXECUCAO (compose.yaml original, sem nenhuma edicao) ===
+
+$ cat compose.yaml
+services:
+  api:
+    build: ./api
+    environment:
+      PORT: "3001"
+    volumes:
+      - ./dados:/app/dados:ro
+  portal:
+    build: ./portal
+    ports:
+      - "127.0.0.1:8081:80"
+    environment:
+      API_URL: "http://127.0.0.1:3000"
+    depends_on:
+      - api
+
+$ docker compose up -d --build 2>&1 | tail -12
+ api  Built
+ portal  Built
+ Network turma-b_default  Creating
+ Network turma-b_default  Created
+ Container turma-b-api-1  Creating
+ Container turma-b-api-1  Created
+ Container turma-b-portal-1  Creating
+ Container turma-b-portal-1  Created
+ Container turma-b-api-1  Starting
+ Container turma-b-api-1  Started
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ docker compose ps
+NAME               IMAGE            COMMAND                  SERVICE   CREATED         STATUS         PORTS
+turma-b-api-1      turma-b-api      "docker-entrypoint.s…"   api       4 seconds ago   Up 4 seconds   3000/tcp
+turma-b-portal-1   turma-b-portal   "/docker-entrypoint.…"   portal    4 seconds ago   Up 4 seconds   127.0.0.1:8081->80/tcp
+
+$ docker compose logs api
+api-1  | {"evento":"inicio","porta":3001}
+
+$ curl -s -i http://localhost:8081/ | head -3
+HTTP/1.1 200 OK
+Server: nginx/1.31.6
+Date: Thu, 08 Oct 2026 23:17:01 GMT
+
+$ curl -s -i http://localhost:8081/api/saude
+HTTP/1.1 502 Bad Gateway
+Server: nginx/1.31.6
+Date: Thu, 08 Oct 2026 23:17:01 GMT
+Content-Type: text/html
+Content-Length: 157
+Connection: keep-alive
+
+<html>
+<head><title>502 Bad Gateway</title></head>
+<body>
+<center><h1>502 Bad Gateway</h1></center>
+<hr><center>nginx/1.31.6</center>
+</body>
+</html>
+
+$ curl -s -o /dev/null -w 'livros: HTTP %{http_code}\n' http://localhost:8081/api/livros
+livros: HTTP 502
+
+$ curl -s -o /dev/null -w 'reservas: HTTP %{http_code}\n' http://localhost:8081/api/reservas
+reservas: HTTP 502
+
+$ docker compose logs portal | grep -E 'error|api/' 
+portal-1  | 172.18.0.1 - - [08/Oct/2026:23:17:01 +0000] "GET /api/saude HTTP/1.1" 502 157 "-" "curl/8.18.0" "-"
+portal-1  | 2026/10/08 23:17:01 [error] 37#37: *2 connect() failed (111: Connection refused) while connecting to upstream, client: 172.18.0.1, server: , request: "GET /api/saude HTTP/1.1", upstream: "http://127.0.0.1:3000/saude", host: "localhost:8081"
+portal-1  | 2026/10/08 23:17:01 [error] 38#38: *4 connect() failed (111: Connection refused) while connecting to upstream, client: 172.18.0.1, server: , request: "GET /api/livros HTTP/1.1", upstream: "http://127.0.0.1:3000/livros", host: "localhost:8081"
+portal-1  | 172.18.0.1 - - [08/Oct/2026:23:17:01 +0000] "GET /api/livros HTTP/1.1" 502 157 "-" "curl/8.18.0" "-"
+portal-1  | 2026/10/08 23:17:01 [error] 39#39: *6 connect() failed (111: Connection refused) while connecting to upstream, client: 172.18.0.1, server: , request: "GET /api/reservas HTTP/1.1", upstream: "http://127.0.0.1:3000/reservas", host: "localhost:8081"
+portal-1  | 172.18.0.1 - - [08/Oct/2026:23:17:01 +0000] "GET /api/reservas HTTP/1.1" 502 157 "-" "curl/8.18.0" "-"
+
+$ docker compose logs api
+api-1  | {"evento":"inicio","porta":3001}
+
+# Print 01: pagina na primeira execucao -> "Falha HTTP 502 em http://localhost:8081/api/saude" e ".../api/reservas"
+
+
+=== ETAPA 2: DIAGNOSTICO DA FALHA 1 (portal nao alcanca a API) ===
+
+$ docker compose exec portal cat /etc/nginx/conf.d/default.conf
+server {
+    listen 80;
+    resolver 127.0.0.11 valid=5s;
+
+    location / {
+        root /usr/share/nginx/html;
+        index index.html;
+    }
+
+    location /api/ {
+        set $destino http://127.0.0.1:3000;
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $destino;
+    }
+}
+
+$ docker compose exec portal printenv API_URL
+http://127.0.0.1:3000
+
+$ docker compose exec portal wget -qO- -T 3 http://127.0.0.1:3000/saude || echo 'FALHOU: nada escuta em 127.0.0.1:3000 dentro do container portal'
+wget: can't connect to remote host (127.0.0.1): Connection refused
+FALHOU: nada escuta em 127.0.0.1:3000 dentro do container portal
+
+$ docker compose exec portal wget -qO- -T 3 http://api:3001/saude
+{
+  "status": "ok",
+  "turma": "B"
+}
+$ docker compose exec portal wget -qO- -T 3 http://api:3000/saude || echo 'FALHOU: api nao escuta na 3000'
+wget: can't connect to remote host (172.18.0.2): Connection refused
+FALHOU: api nao escuta na 3000
+
+# Correcao 1 aplicada: API_URL "http://127.0.0.1:3000" -> "http://api:3000" (nome do servico na rede do compose)
+
+$ grep API_URL compose.yaml
+      API_URL: "http://api:3000"
+
+$ docker compose up -d 2>&1 | tail -4
+ Container turma-b-portal-1  Recreate
+ Container turma-b-portal-1  Recreated
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ docker compose ps
+NAME               IMAGE            COMMAND                  SERVICE   CREATED         STATUS         PORTS
+turma-b-api-1      turma-b-api      "docker-entrypoint.s…"   api       2 minutes ago   Up 2 minutes   3000/tcp
+turma-b-portal-1   turma-b-portal   "/docker-entrypoint.…"   portal    3 seconds ago   Up 3 seconds   127.0.0.1:8081->80/tcp
+
+$ curl -s -o /dev/null -w 'saude: HTTP %{http_code}\n' http://localhost:8081/api/saude
+saude: HTTP 502
+
+$ docker compose logs portal | grep 'error' | tail -2
+portal-1  | 2026/10/08 23:19:06 [error] 36#36: *1 connect() failed (111: Connection refused) while connecting to upstream, client: 172.18.0.1, server: , request: "GET /api/saude HTTP/1.1", upstream: "http://172.18.0.2:3000/saude", host: "localhost:8081"
+
+
+=== ETAPA 3: FALHA 2 (porta) ===
+# Evidencia: log do portal "upstream: http://172.18.0.2:3000/saude" Connection refused; log da api {"evento":"inicio","porta":3001}
+
+$ docker compose logs api | grep inicio
+api-1  | {"evento":"inicio","porta":3001}
+
+# Correcao 2 aplicada: API_URL "http://api:3000" -> "http://api:3001" (porta definida por PORT=3001)
+
+$ grep API_URL compose.yaml
+      API_URL: "http://api:3001"
+
+$ docker compose up -d 2>&1 | tail -3
+ Container turma-b-portal-1  Recreated
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ curl -s http://localhost:8081/api/saude
+{
+  "status": "ok",
+  "turma": "B"
+}
+$ curl -s -o /dev/null -w 'livros: HTTP %{http_code}\n' http://localhost:8081/api/livros
+livros: HTTP 200
+
+
+=== ETAPA 4: FALHA 3 (persistencia das reservas) ===
+
+$ curl -s -i -X POST -H 'Content-Type: application/json' -d '{"livroId":1,"nome":"RA-TESTE01"}' http://localhost:8081/api/reservas | head -1
+HTTP/1.1 201 Created
+
+$ curl -s http://localhost:8081/api/reservas
+[
+  {
+    "livroId": 1,
+    "nome": "RA-TESTE01",
+    "criadaEm": "2026-10-08T23:19:26.929Z"
+  }
+]
+$ docker compose down
+ Container turma-b-portal-1  Stopping
+ Container turma-b-portal-1  Stopped
+ Container turma-b-portal-1  Removing
+ Container turma-b-portal-1  Removed
+ Container turma-b-api-1  Stopping
+ Container turma-b-api-1  Stopped
+ Container turma-b-api-1  Removing
+ Container turma-b-api-1  Removed
+ Network turma-b_default  Removing
+ Network turma-b_default  Removed
+
+$ docker compose up -d
+ Network turma-b_default  Creating
+ Network turma-b_default  Created
+ Container turma-b-api-1  Creating
+ Container turma-b-api-1  Created
+ Container turma-b-portal-1  Creating
+ Container turma-b-portal-1  Created
+ Container turma-b-api-1  Starting
+ Container turma-b-api-1  Started
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ docker compose ps
+NAME               IMAGE            COMMAND                  SERVICE   CREATED         STATUS         PORTS
+turma-b-api-1      turma-b-api      "docker-entrypoint.s…"   api       4 seconds ago   Up 4 seconds   3000/tcp
+turma-b-portal-1   turma-b-portal   "/docker-entrypoint.…"   portal    4 seconds ago   Up 4 seconds   127.0.0.1:8081->80/tcp
+
+$ curl -s http://localhost:8081/api/reservas
+[]
+$ docker compose exec api ls -la /app/registros
+total 8
+drwxr-xr-x    2 root     root          4096 Oct  8 22:55 .
+drwxr-xr-x    1 root     root          4096 Oct  8 23:19 ..
+
+$ docker inspect turma-b-api-1 --format '{{json .Mounts}}'
+[{"Type":"bind","Source":"/home/zoraos/Downloads/08-10-compose-turma-b/turma-b/dados","Destination":"/app/dados","Mode":"ro","RW":false,"Propagation":"rprivate"}]
+
+$ docker volume ls
+DRIVER    VOLUME NAME
+
+# Evidencia: apos down/up GET /api/reservas -> [] ; /app/registros vazio ; Mounts so tem ./dados ; docker volume ls vazio
+# Correcao 3 aplicada: volume nomeado "reservas" montado em /app/registros + declaracao em volumes:
+
+$ cat compose.yaml
+services:
+  api:
+    build: ./api
+    environment:
+      PORT: "3001"
+    volumes:
+      - ./dados:/app/dados:ro
+      - reservas:/app/registros
+  portal:
+    build: ./portal
+    ports:
+      - "127.0.0.1:8081:80"
+    environment:
+      API_URL: "http://api:3001"
+    depends_on:
+      - api
+
+volumes:
+  reservas:
+
+$ docker compose config --quiet && echo 'compose.yaml valido'
+compose.yaml valido
+
+
+=== ETAPA 5: VERIFICACAO DOS CRITERIOS ===
+
+$ docker compose down
+ Container turma-b-portal-1  Stopping
+ Container turma-b-portal-1  Stopped
+ Container turma-b-portal-1  Removing
+ Container turma-b-portal-1  Removed
+ Container turma-b-api-1  Stopping
+ Container turma-b-api-1  Stopped
+ Container turma-b-api-1  Removing
+ Container turma-b-api-1  Removed
+ Network turma-b_default  Removing
+ Network turma-b_default  Removed
+
+$ docker compose up -d
+ Network turma-b_default  Creating
+ Network turma-b_default  Created
+ Volume turma-b_reservas  Creating
+ Volume turma-b_reservas  Created
+ Container turma-b-api-1  Creating
+ Container turma-b-api-1  Created
+ Container turma-b-portal-1  Creating
+ Container turma-b-portal-1  Created
+ Container turma-b-api-1  Starting
+ Container turma-b-api-1  Started
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ docker compose ps
+NAME               IMAGE            COMMAND                  SERVICE   CREATED         STATUS         PORTS
+turma-b-api-1      turma-b-api      "docker-entrypoint.s…"   api       4 seconds ago   Up 4 seconds   3000/tcp
+turma-b-portal-1   turma-b-portal   "/docker-entrypoint.…"   portal    4 seconds ago   Up 4 seconds   127.0.0.1:8081->80/tcp
+
+$ docker volume ls
+DRIVER    VOLUME NAME
+local     turma-b_reservas
+
+$ docker inspect turma-b-api-1 --format '{{json .Mounts}}'
+[{"Type":"bind","Source":"/home/zoraos/Downloads/08-10-compose-turma-b/turma-b/dados","Destination":"/app/dados","Mode":"ro","RW":false,"Propagation":"rprivate"},{"Type":"volume","Name":"turma-b_reservas","Source":"/var/lib/docker/volumes/turma-b_reservas/_data","Destination":"/app/registros","Driver":"local","Mode":"rw","RW":true,"Propagation":""}]
+
+# Criterio 1
+
+$ curl -s http://localhost:8081/api/saude
+{
+  "status": "ok",
+  "turma": "B"
+}
+$ curl -s http://localhost:8081/api/livros
+{
+  "turma": "B",
+  "total": 3,
+  "itens": [
+    {
+      "id": 1,
+      "titulo": "Redes de computadores",
+      "disponiveis": 3,
+      "reservados": 0,
+      "restantes": 3
+    },
+    {
+      "id": 2,
+      "titulo": "Sistemas operacionais",
+      "disponiveis": 2,
+      "reservados": 0,
+      "restantes": 2
+    },
+    {
+      "id": 3,
+      "titulo": "Engenharia de software",
+      "disponiveis": 5,
+      "reservados": 0,
+      "restantes": 5
+    }
+  ]
+}Biblioteca do campus
+
+Turma B. Estado da API: ok
+
+Livros
+Livro	Disponíveis	Reservados	Restantes
+Redes de computadores	3	0	3
+Sistemas operacionais	2	0	2
+Engenharia de software	5	0	5
+Reserva
+  Reservar
+
+Reservas registradas
+Nenhuma reserva.
+
+# Criterio 2: reserva feita PELO FORMULARIO DA PAGINA (livro "Redes de computadores", nome RA-123456-TESTE)
+Biblioteca do campus
+
+Turma B. Estado da API: ok
+
+Livros
+Livro	Disponíveis	Reservados	Restantes
+Redes de computadores	3	1	2
+Sistemas operacionais	2	0	2
+Engenharia de software	5	0	5
+Reserva
+  Reservar
+
+Reserva registrada
+
+Reservas registradas
+RA-123456-TESTE no livro 1 em 2026-10-08T23:21:20.342Z
+
+$ docker compose logs api | grep POST
+api-1  | {"evento":"requisicao","metodo":"POST","caminho":"/reservas"}
+
+$ curl -s http://localhost:8081/api/reservas
+[
+  {
+    "livroId": 1,
+    "nome": "RA-123456-TESTE",
+    "criadaEm": "2026-10-08T23:21:20.342Z"
+  }
+]
+# Criterio 3: down seguido de up -d
+
+$ docker compose down
+ Container turma-b-portal-1  Stopping
+ Container turma-b-portal-1  Stopped
+ Container turma-b-portal-1  Removing
+ Container turma-b-portal-1  Removed
+ Container turma-b-api-1  Stopping
+ Container turma-b-api-1  Stopped
+ Container turma-b-api-1  Removing
+ Container turma-b-api-1  Removed
+ Network turma-b_default  Removing
+ Network turma-b_default  Removed
+
+$ docker compose up -d
+ Network turma-b_default  Creating
+ Network turma-b_default  Created
+ Container turma-b-api-1  Creating
+ Container turma-b-api-1  Created
+ Container turma-b-portal-1  Creating
+ Container turma-b-portal-1  Created
+ Container turma-b-api-1  Starting
+ Container turma-b-api-1  Started
+ Container turma-b-portal-1  Starting
+ Container turma-b-portal-1  Started
+
+$ docker compose ps
+NAME               IMAGE            COMMAND                  SERVICE   CREATED         STATUS         PORTS
+turma-b-api-1      turma-b-api      "docker-entrypoint.s…"   api       5 seconds ago   Up 4 seconds   3000/tcp
+turma-b-portal-1   turma-b-portal   "/docker-entrypoint.…"   portal    5 seconds ago   Up 4 seconds   127.0.0.1:8081->80/tcp
+
+$ docker volume ls
+DRIVER    VOLUME NAME
+local     turma-b_reservas
+
+$ curl -s http://localhost:8081/api/reservas
+[
+  {
+    "livroId": 1,
+    "nome": "RA-123456-TESTE",
+    "criadaEm": "2026-10-08T23:21:20.342Z"
+  }
+]Biblioteca do campus
+
+Turma B. Estado da API: ok
+
+Livros
+Livro	Disponíveis	Reservados	Restantes
+Redes de computadores	3	1	2
+Sistemas operacionais	2	0	2
+Engenharia de software	5	0	5
+Reserva
+  Reservar
+
+Reservas registradas
+RA-123456-TESTE no livro 1 em 2026-10-08T23:21:20.342Z
+
+# Criterio 4: API nao publicada no host
+
+$ curl -s -m 3 http://localhost:3000/saude || echo 'porta 3000 nao acessivel no host (correto)'
+porta 3000 nao acessivel no host (correto)
+
+$ curl -s -m 3 http://localhost:3001/saude || echo 'porta 3001 nao acessivel no host (correto)'
+porta 3001 nao acessivel no host (correto)
+
+$ docker compose port api 3001 || echo 'api sem porta publicada (correto)'
+no port 3001/tcp for container turma-b-api-1: 0/tcp
+api sem porta publicada (correto)
+
+
+=== ENCERRAMENTO ===
+
+$ docker compose down
+ Container turma-b-portal-1  Stopping
+ Container turma-b-portal-1  Stopped
+ Container turma-b-portal-1  Removing
+ Container turma-b-portal-1  Removed
+ Container turma-b-api-1  Stopping
+ Container turma-b-api-1  Stopped
+ Container turma-b-api-1  Removing
+ Container turma-b-api-1  Removed
+ Network turma-b_default  Removing
+ Network turma-b_default  Removed
+
+$ docker compose ps -a
+NAME      IMAGE     COMMAND   SERVICE   CREATED   STATUS    PORTS
